@@ -1,0 +1,9 @@
+# Local runtime telemetry & error logs
+*.log
+tuning.log
+strategy_error.log
+
+# Release archives & temporary files
+*.zip
+*.bak
+*.tmp
