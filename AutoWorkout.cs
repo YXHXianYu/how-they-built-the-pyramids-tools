@@ -41,6 +41,7 @@ namespace AutoWorkout
         public const int VK_F6 = 0x75;
         public const int VK_F7 = 0x76;
         public const int VK_F8 = 0x77;
+        public const int VK_F10 = 0x79;
         public const int VK_OEM_4 = 0xDB; // '['
         public const int VK_OEM_6 = 0xDD; // ']'
         public const ushort VK_W = 0x57;
@@ -1884,7 +1885,7 @@ namespace AutoWorkout
         private volatile int _appMode = (int)AppMode.StrengthBar;
         private volatile bool _running = false;
         private volatile bool _exiting = false;
-        private volatile int _leadTimeMs = 35;
+        private volatile int _leadTimeMs = 33;
         private volatile int _cooldownMs = 220;
         private volatile int _holdMs = 25;
         private volatile int _triggerKeyMode = (int)TriggerKeyMode.LeftMouse;
@@ -1935,7 +1936,7 @@ namespace AutoWorkout
         private int _bestStreak = 0;
 
         // Hotkey edge detection
-        private bool _prevF5, _prevF6, _prevF7, _prevF8, _prevBracketL, _prevBracketR;
+        private bool _prevF5, _prevF6, _prevF7, _prevF8, _prevF10, _prevBracketL, _prevBracketR;
 
         // Mode switch & shared UI controls
         private Button _btnModeBar;
@@ -2656,24 +2657,48 @@ namespace AutoWorkout
 
             if (isBar)
             {
-                _lblHotkeys.Text = "全局快捷键:  F5 切换模式  |  F6 开始/暂停  |  F7 重找进度条  |  F8 退出\n" +
+                _lblHotkeys.Text = "全局快捷键: F5 切主模式 | F6 开始/暂停 | F7 重找条 | F8 切目标 | F10 退出\n" +
                                    "热键微调提前量:  [ 减5ms   ] 加5ms   (若游戏无响应请右键以管理员身份运行)";
                 SetStatus("力量模式 [已暂停] - 按 F6 开始白条预测触发", Color.FromArgb(255, 210, 90));
             }
             else if (isTap)
             {
-                _lblHotkeys.Text = "全局快捷键:  F5 切换模式  |  F6 开始/暂停连按  |  F8 退出\n" +
+                _lblHotkeys.Text = "全局快捷键: F5 切主模式 | F6 开始/暂停 | F8 切连按按键 | F10 退出\n" +
                                    "热键微调连按间隔:  [ 减5ms(更快)   ] 加5ms(更慢)   (支持 W / W·S / E 等)";
-                SetStatus("连按模式 [已暂停] - 切回游戏按 F6 开始", Color.FromArgb(255, 210, 90));
+                SetStatus("连按模式 [已暂停] - 按 F8 切按键，切回游戏按 F6 开始", Color.FromArgb(255, 210, 90));
             }
             else
             {
-                _lblHotkeys.Text = "全局快捷键:  F5 切换模式  |  F6 开始/暂停摇盘  |  F7 重找淘金条  |  F8 退出\n" +
+                _lblHotkeys.Text = "全局快捷键: F5 切主模式 | F6 开始/暂停 | F7 重找淘金条 | F10 退出\n" +
                                    "热键微调提前量:  [ 减5ms   ] 加5ms   (蓝水往左按 A，往右按 D)";
                 SetStatus("淘金盘模式 [已暂停] - 按 F6 开始自动摇盘 (A/D)", Color.FromArgb(255, 210, 90));
             }
 
             UpdateToggleButton();
+        }
+
+        private void CycleSubMode()
+        {
+            if (this.InvokeRequired)
+            {
+                try { this.BeginInvoke(new Action(CycleSubMode)); } catch { }
+                return;
+            }
+
+            if (_appMode == (int)AppMode.TreadmillTap && _cmbTapPattern != null && _cmbTapPattern.Items.Count > 0)
+            {
+                _running = false;
+                UpdateToggleButton();
+                int next = (_cmbTapPattern.SelectedIndex + 1) % _cmbTapPattern.Items.Count;
+                _cmbTapPattern.SelectedIndex = next;
+                SetStatus("连按模式 [已切换: " + _cmbTapPattern.Items[next].ToString() + "] - 按 F6 开始", Color.FromArgb(255, 210, 90));
+            }
+            else if (_appMode == (int)AppMode.StrengthBar && _cmbTarget != null && _cmbTarget.Items.Count > 0)
+            {
+                int next = (_cmbTarget.SelectedIndex + 1) % _cmbTarget.Items.Count;
+                _cmbTarget.SelectedIndex = next;
+                SetStatus("力量模式 [触发目标: " + _cmbTarget.Items[next].ToString() + "]", Color.FromArgb(140, 220, 255));
+            }
         }
 
         private void OnManualSelectClick(object sender, EventArgs e)
@@ -2888,6 +2913,7 @@ namespace AutoWorkout
             bool f6 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F6) & 0x8000) != 0;
             bool f7 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F7) & 0x8000) != 0;
             bool f8 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F8) & 0x8000) != 0;
+            bool f10 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F10) & 0x8000) != 0;
             bool bl = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_OEM_4) & 0x8000) != 0;
             bool br = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_OEM_6) & 0x8000) != 0;
 
@@ -2902,11 +2928,12 @@ namespace AutoWorkout
                 if (_appMode == (int)AppMode.StrengthBar) { _manualTrackMode = false; _requestRelocate = true; }
                 else if (_appMode == (int)AppMode.GoldPanning) { _manualPanTrackMode = false; _requestPanRelocate = true; }
             }
-            if (f8 && !_prevF8) { this.Close(); return; }
+            if (f8 && !_prevF8) CycleSubMode();
+            if (f10 && !_prevF10) { this.Close(); return; }
             if (bl && !_prevBracketL) AdjustBracketParam(-5);
             if (br && !_prevBracketR) AdjustBracketParam(5);
 
-            _prevF5 = f5; _prevF6 = f6; _prevF7 = f7; _prevF8 = f8; _prevBracketL = bl; _prevBracketR = br;
+            _prevF5 = f5; _prevF6 = f6; _prevF7 = f7; _prevF8 = f8; _prevF10 = f10; _prevBracketL = bl; _prevBracketR = br;
 
             string status;
             Color color;
