@@ -544,7 +544,7 @@ namespace AutoWorkout
 
     internal sealed class BuiltinFallbackStrategy : ITuningStrategy
     {
-        public string Version { get { return "builtin-v2.8 (淘金金框方向锁+换碗防按错+零黑屏异步按键)"; } }
+        public string Version { get { return "v2026.12.21 (白条33-43ms + 淘金PLL锁相+金框方向锁+零黑屏异步按键)"; } }
 
         private const int BUF_LEN = 12;
         private readonly double[] _barT = new double[BUF_LEN];
@@ -2285,7 +2285,7 @@ namespace AutoWorkout
 
         private void InitializeUi()
         {
-            this.Text = "自动锻炼助手 (力量 + 跑步 + 擦洗 + 淘金)";
+            this.Text = "自动锻炼助手 v2026.12.21 (力量 + 跑步 + 擦洗 + 淘金)";
             this.ClientSize = new Size(444, 464);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;

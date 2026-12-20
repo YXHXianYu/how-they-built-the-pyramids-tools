@@ -5,7 +5,7 @@ using AutoWorkout;
 // 自动在内存中重新编译并热切换为新算法，无需重启程序或切换游戏窗口！
 public sealed class HotTuningStrategy : ITuningStrategy
 {
-    public string Version { get { return "v2.8 (淘金金框方向锁+换碗防按错+零黑屏异步按键)"; } }
+    public string Version { get { return "v2026.12.21 (白条33-43ms + 淘金PLL锁相+金框方向锁+零黑屏异步按键)"; } }
 
     // --- Strength Bar state ---
     private const int BUF_LEN = 12;
