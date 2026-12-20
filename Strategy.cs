@@ -5,7 +5,7 @@ using AutoWorkout;
 // 自动在内存中重新编译并热切换为新算法，无需重启程序或切换游戏窗口！
 public sealed class HotTuningStrategy : ITuningStrategy
 {
-    public string Version { get { return "v2.3 (33-43ms黄金甜区 + 掉帧卡顿免疫 + 弹性反弹)"; } }
+    public string Version { get { return "v2.4 (白条33-43ms甜区 + 淘金前缘节奏自启)"; } }
 
     // --- Strength Bar state ---
     private const int BUF_LEN = 12;
@@ -31,8 +31,14 @@ public sealed class HotTuningStrategy : ITuningStrategy
     private int _panCount = 0;
     private double _panVel = 0.0;
     private bool _panHasVel = false;
+    private double _panLastStutterTime = -10.0;
     private int _panSideLock = 0; // -1 = locked left(A), +1 = locked right(D), 0 = unlocked
     private double _lastPanClickTime = -10.0;
+    private double _panIdleSince = -1.0;
+    private double _lastPanKickTime = -10.0;
+    private int _panKickToggle = -1; // -1 = A, +1 = D
+    private double _panPeakNegVel = 0.0;
+    private double _panPeakPosVel = 0.0;
 
     public void Reset()
     {
@@ -51,8 +57,14 @@ public sealed class HotTuningStrategy : ITuningStrategy
         _panCount = 0;
         _panVel = 0.0;
         _panHasVel = false;
+        _panLastStutterTime = -10.0;
         _panSideLock = 0;
         _lastPanClickTime = -10.0;
+        _panIdleSince = -1.0;
+        _lastPanKickTime = -10.0;
+        _panKickToggle = -1;
+        _panPeakNegVel = 0.0;
+        _panPeakPosVel = 0.0;
     }
 
     public BarDecision StepBar(BarFrameInput inp, HotConfig cfg)
@@ -276,20 +288,60 @@ public sealed class HotTuningStrategy : ITuningStrategy
     public PanDecision StepPan(PanFrameInput inp, HotConfig cfg)
     {
         PanDecision dec = new PanDecision();
+        double now = inp.NowSec;
 
-        if (!inp.BarVisible || !inp.WaterFound || inp.TrackWidth <= 0)
+        if (!inp.BarVisible || inp.TrackWidth <= 0)
         {
             _panCount = 0;
             _panHasVel = false;
             _panVel = 0.0;
             _panSideLock = 0;
+            _panIdleSince = -1.0;
+            _panPeakNegVel = 0.0;
+            _panPeakPosVel = 0.0;
             dec.PredX = -1.0;
             return dec;
         }
 
-        double now = inp.NowSec;
-        double wx = inp.WaterX;
+        int minWaterPx = Math.Max(25, (int)(inp.TrackWidth * 0.12));
+        bool validWater = inp.WaterFound && inp.WaterPixels >= minWaterPx;
 
+        // 1. Auto-kickstart when idle ("按A或D开始摇动", no water yet)
+        if (!validWater)
+        {
+            _panCount = 0;
+            _panHasVel = false;
+            _panVel = 0.0;
+            _panSideLock = 0;
+            _panPeakNegVel = 0.0;
+            _panPeakPosVel = 0.0;
+            dec.PredX = -1.0;
+
+            if (inp.CanFire)
+            {
+                if (_panIdleSince < 0.0) _panIdleSince = now;
+                if ((now - _panIdleSince) >= 0.35 && (now - _lastPanKickTime) >= 0.85 && (now - _lastPanClickTime) >= 0.55)
+                {
+                    dec.FireKey = _panKickToggle;
+                    dec.DebugNote = "kick_idle";
+                    _panKickToggle = -_panKickToggle;
+                    _lastPanKickTime = now;
+                    _lastPanClickTime = now;
+                }
+            }
+            else
+            {
+                _panIdleSince = -1.0;
+            }
+            return dec;
+        }
+
+        double wx = inp.WaterX;
+        double wL = inp.WaterLeft;
+        double wR = inp.WaterRight;
+        double invW = 100.0 / inp.TrackWidth;
+
+        // 2. Smooth velocity tracking with stutter immunity (dt > 28ms)
         if (_panCount == 0)
         {
             PushSample(_panT, _panX, ref _panCount, now, wx);
@@ -308,7 +360,7 @@ public sealed class HotTuningStrategy : ITuningStrategy
                 if (dt >= 0.001 && dt <= 0.25)
                 {
                     double vInst = dx / dt;
-                    if (Math.Abs(vInst) <= inp.TrackWidth * 6.0)
+                    if (Math.Abs(vInst) <= inp.TrackWidth * 5.0)
                     {
                         if (_panHasVel && Math.Sign(vInst) != Math.Sign(_panVel))
                         {
@@ -318,18 +370,29 @@ public sealed class HotTuningStrategy : ITuningStrategy
                             _panX[1] = wx;
                             _panCount = 2;
                             _panVel = vInst;
+                            _panHasVel = true;
+                        }
+                        else if (_panHasVel && dt > 0.028)
+                        {
+                            _panLastStutterTime = now;
+                            _panT[0] = now;
+                            _panX[0] = wx;
+                            _panCount = 1;
                         }
                         else
                         {
                             PushSample(_panT, _panX, ref _panCount, now, wx);
-                            int win = Math.Max(2, Math.Min(cfg.PanVelWindowFrames, _panCount));
-                            int oldIdx = _panCount - win;
-                            double wDt = _panT[_panCount - 1] - _panT[oldIdx];
-                            double wDx = _panX[_panCount - 1] - _panX[oldIdx];
-                            if (wDt >= 0.004)
+                            if ((now - _panLastStutterTime) > 0.045 || !_panHasVel)
                             {
-                                _panVel = wDx / wDt;
-                                _panHasVel = true;
+                                int win = Math.Max(2, Math.Min(cfg.PanVelWindowFrames, _panCount));
+                                int oldIdx = _panCount - win;
+                                double wDt = _panT[_panCount - 1] - _panT[oldIdx];
+                                double wDx = _panX[_panCount - 1] - _panX[oldIdx];
+                                if (wDt >= 0.012)
+                                {
+                                    _panVel = wDx / wDt;
+                                    _panHasVel = true;
+                                }
                             }
                         }
                     }
@@ -349,42 +412,94 @@ public sealed class HotTuningStrategy : ITuningStrategy
             }
         }
 
+        double velPctS = _panVel * invW;
         double lastMovedT = _panT[_panCount - 1];
-        double lastMovedX = _panX[_panCount - 1];
-        double intraSec = Math.Min(Math.Max(0.0, now - lastMovedT), 0.012);
-        double leadSec = intraSec + (cfg.PanLeadMs / 1000.0);
-        double predX = _panHasVel ? (lastMovedX + _panVel * leadSec) : wx;
 
-        if (_panSideLock == -1 && (wx > inp.TrackWidth * 0.32 || (_panHasVel && _panVel > 25.0)))
+        // Stationary water kickstart (if wave stalled completely)
+        if (!_panHasVel || Math.Abs(velPctS) < 8.0)
+        {
+            if (inp.CanFire)
+            {
+                if (_panIdleSince < 0.0) _panIdleSince = now;
+                if ((now - _panIdleSince) >= 0.55 && (now - _lastPanKickTime) >= 0.90 && (now - _lastPanClickTime) >= 0.55)
+                {
+                    dec.FireKey = (wx * invW >= 50.0) ? 1 : -1;
+                    dec.DebugNote = "kick_stall";
+                    _lastPanKickTime = now;
+                    _lastPanClickTime = now;
+                    return dec;
+                }
+            }
+        }
+        else
+        {
+            _panIdleSince = -1.0;
+        }
+
+        if (velPctS < _panPeakNegVel) _panPeakNegVel = velPctS;
+        if (velPctS > _panPeakPosVel) _panPeakPosVel = velPctS;
+
+        // Strict A <-> D alternation unlock after crossing center
+        double waterCenterPct = wx * invW;
+        if (_panSideLock == -1 && (waterCenterPct > 46.0 || (_panHasVel && velPctS > 45.0 && waterCenterPct > 35.0)))
         {
             _panSideLock = 0;
+            _panPeakPosVel = Math.Max(0.0, velPctS);
         }
-        else if (_panSideLock == 1 && (wx < inp.TrackWidth * 0.68 || (_panHasVel && _panVel < -25.0)))
+        else if (_panSideLock == 1 && (waterCenterPct < 54.0 || (_panHasVel && velPctS < -45.0 && waterCenterPct < 65.0)))
         {
             _panSideLock = 0;
+            _panPeakNegVel = Math.Min(0.0, velPctS);
         }
+
+        // 3. Harmonic leading-edge prediction (water oval is ~21% wide; its LEADING edge hits the gold box!)
+        // Near the edge the wave decelerates sinusoidally, so effective average velocity over leadSec is ~0.68x
+        double intraSec = Math.Min(Math.Max(0.0, now - lastMovedT), 0.0105);
+        double leadSec = intraSec + (cfg.PanLeadMs / 1000.0);
+        double effDisp = _panHasVel ? (_panVel * 0.68 * leadSec) : 0.0;
+
+        double predLeft = wL + effDisp;
+        double predRight = wR + effDisp;
+        double predDisplay = (_panHasVel && _panVel < 0) ? predLeft : ((_panHasVel && _panVel > 0) ? predRight : wx);
 
         dec.Velocity = _panVel;
-        dec.PredX = predX;
+        dec.PredX = predDisplay;
         dec.SideLock = _panSideLock;
 
         if (inp.CanFire && _panHasVel && ((now - _lastPanClickTime) * 1000.0 >= cfg.PanCooldownMs))
         {
-            double edgeFrac = cfg.PanEdgePct / 100.0;
-            double leftTrigX = inp.TrackWidth * edgeFrac;
-            double rightTrigX = inp.TrackWidth * (1.0 - edgeFrac);
+            double edgePct = cfg.PanEdgePct;
+            double leftTrigX = inp.TrackWidth * (edgePct / 100.0);
+            double rightTrigX = inp.TrackWidth * (1.0 - edgePct / 100.0);
 
-            if (_panVel < -15.0 && _panSideLock != -1 && predX <= leftTrigX)
+            double wLPct = wL * invW;
+            double wRPct = wR * invW;
+
+            if (_panSideLock != -1 && velPctS < -10.0 && wLPct <= 28.0)
             {
-                dec.FireKey = -1; // A
-                _panSideLock = -1;
-                _lastPanClickTime = now;
+                bool hitByLead = (predLeft <= leftTrigX);
+                bool hitByPeak = (_panPeakNegVel <= -75.0 && Math.Abs(velPctS) <= 85.0 && wLPct <= edgePct + 4.5);
+                if (hitByLead || hitByPeak)
+                {
+                    dec.FireKey = -1; // A
+                    dec.DebugNote = hitByLead ? "left_lead" : "left_peak";
+                    _panSideLock = -1;
+                    _panPeakNegVel = 0.0;
+                    _lastPanClickTime = now;
+                }
             }
-            else if (_panVel > 15.0 && _panSideLock != 1 && predX >= rightTrigX)
+            else if (_panSideLock != 1 && velPctS > 10.0 && wRPct >= 72.0)
             {
-                dec.FireKey = 1; // D
-                _panSideLock = 1;
-                _lastPanClickTime = now;
+                bool hitByLead = (predRight >= rightTrigX);
+                bool hitByPeak = (_panPeakPosVel >= 75.0 && Math.Abs(velPctS) <= 85.0 && wRPct >= (100.0 - edgePct - 4.5));
+                if (hitByLead || hitByPeak)
+                {
+                    dec.FireKey = 1; // D
+                    dec.DebugNote = hitByLead ? "right_lead" : "right_peak";
+                    _panSideLock = 1;
+                    _panPeakPosVel = 0.0;
+                    _lastPanClickTime = now;
+                }
             }
         }
 
