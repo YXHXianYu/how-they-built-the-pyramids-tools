@@ -254,11 +254,31 @@ namespace AutoWorkout
             SendInput(1, up, Marshal.SizeOf(typeof(INPUT)));
         }
 
+        public static void ClickLeftMouseAsync(int holdMs)
+        {
+            MouseLeftDown();
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { if (holdMs > 0) Thread.Sleep(holdMs); }
+                finally { MouseLeftUp(); }
+            });
+        }
+
         public static void PressScanKey(ushort virtualKey, int holdMs)
         {
             KeyDownScan(virtualKey);
             if (holdMs > 0) Thread.Sleep(holdMs);
             KeyUpScan(virtualKey);
+        }
+
+        public static void PressScanKeyAsync(ushort virtualKey, int holdMs)
+        {
+            KeyDownScan(virtualKey);
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { if (holdMs > 0) Thread.Sleep(holdMs); }
+                finally { KeyUpScan(virtualKey); }
+            });
         }
     }
 
@@ -524,7 +544,7 @@ namespace AutoWorkout
 
     internal sealed class BuiltinFallbackStrategy : ITuningStrategy
     {
-        public string Version { get { return "builtin-v2.7 (白条33-43ms + 淘金PLL锁相100%连击 + 防丢键)"; } }
+        public string Version { get { return "builtin-v2.8 (淘金金框方向锁+换碗防按错+零黑屏异步按键)"; } }
 
         private const int BUF_LEN = 12;
         private readonly double[] _barT = new double[BUF_LEN];
@@ -844,10 +864,11 @@ namespace AutoWorkout
                 _panLastTurnSide = 0;
                 dec.PredX = -1.0;
 
-                if (inp.CanFire)
+                bool bothBoxesDim = (inp.LeftZoneR < 118 && inp.RightZoneR < 118);
+                if (inp.CanFire && bothBoxesDim)
                 {
                     if (_panIdleSince < 0.0) _panIdleSince = now;
-                    if ((now - _panIdleSince) >= 0.35 && (now - _lastPanKickTime) >= 0.85 && (now - _lastPanClickTime) >= 0.55)
+                    if ((now - _panIdleSince) >= 0.55 && (now - _lastPanKickTime) >= 0.90 && (now - _lastPanClickTime) >= 0.60)
                     {
                         dec.FireKey = _panKickToggle;
                         dec.DebugNote = "kick_idle";
@@ -986,6 +1007,9 @@ namespace AutoWorkout
             double velPctS = _panVel * invW;
             double lastMovedT = _panT[_panCount - 1];
 
+            bool leftBoxLit = (inp.LeftZoneR > inp.RightZoneR + 25);
+            bool rightBoxLit = (inp.RightZoneR > inp.LeftZoneR + 25);
+
             if (!_panHasVel || Math.Abs(velPctS) < 8.0)
             {
                 if (inp.CanFire)
@@ -993,7 +1017,7 @@ namespace AutoWorkout
                     if (_panIdleSince < 0.0) _panIdleSince = now;
                     if ((now - _panIdleSince) >= 0.55 && (now - _lastPanKickTime) >= 0.90 && (now - _lastPanClickTime) >= 0.55)
                     {
-                        dec.FireKey = (waterCenterPct >= 50.0) ? 1 : -1;
+                        dec.FireKey = leftBoxLit ? -1 : (rightBoxLit ? 1 : (waterCenterPct >= 50.0 ? 1 : -1));
                         dec.DebugNote = "kick_stall";
                         _lastPanKickTime = now;
                         _lastPanClickTime = now;
@@ -1046,7 +1070,7 @@ namespace AutoWorkout
                 double pllFireBeforeTurn = 0.072 + (cfg.PanLeadMs / 1000.0);
                 bool pllValidWindow = _panPhaseLocked && pllTimeToTurn > 0.020 && pllTimeToTurn < 0.250;
 
-                if (_panSideLock != -1 && velPctS < -10.0 && wLPct <= 28.0)
+                if (_panSideLock != -1 && !rightBoxLit && velPctS < -10.0 && wLPct <= 28.0)
                 {
                     bool hitByPll = pllValidWindow && (_panLastTurnSide == 1) && (pllTimeToTurn <= pllFireBeforeTurn) && (wLPct <= 24.0);
                     bool hitByLead = !pllValidWindow && (predLeft <= leftTrigX);
@@ -1062,7 +1086,7 @@ namespace AutoWorkout
                         _lastPanClickTime = now;
                     }
                 }
-                else if (_panSideLock != 1 && velPctS > 10.0 && wRPct >= 72.0)
+                else if (_panSideLock != 1 && !leftBoxLit && velPctS > 10.0 && wRPct >= 72.0)
                 {
                     bool hitByPll = pllValidWindow && (_panLastTurnSide == -1) && (pllTimeToTurn <= pllFireBeforeTurn) && (wRPct >= 76.0);
                     bool hitByLead = !pllValidWindow && (predRight >= rightTrigX);
@@ -4067,7 +4091,7 @@ namespace AutoWorkout
                                         now * 1000.0, pdet.WaterX * invW, pdet.WaterLeft * invW, pdet.WaterRight * invW,
                                         pdec.Velocity * invW, pdec.PredX * invW, pdet.LeftZoneR, pdet.RightZoneR, pdet.WaterPixels,
                                         isA ? "A" : "D", _hotConfig.PanEdgePct, _hotConfig.PanLeadMs, pdec.DebugNote ?? ""));
-                                    NativeMethods.PressScanKey(isA ? NativeMethods.VK_A : NativeMethods.VK_D, _hotConfig.PanHoldMs);
+                                    NativeMethods.PressScanKeyAsync(isA ? NativeMethods.VK_A : NativeMethods.VK_D, _hotConfig.PanHoldMs);
                                     Interlocked.Increment(ref _panHitCount);
                                     lock (_lockObj)
                                     {
@@ -4425,16 +4449,16 @@ namespace AutoWorkout
             switch ((TriggerKeyMode)_triggerKeyMode)
             {
                 case TriggerKeyMode.LeftMouse:
-                    NativeMethods.ClickLeftMouse(hold);
+                    NativeMethods.ClickLeftMouseAsync(hold);
                     break;
                 case TriggerKeyMode.SpaceKey:
-                    NativeMethods.PressScanKey(0x20, hold); // VK_SPACE
+                    NativeMethods.PressScanKeyAsync(0x20, hold); // VK_SPACE
                     break;
                 case TriggerKeyMode.KeyE:
-                    NativeMethods.PressScanKey(0x45, hold); // 'E'
+                    NativeMethods.PressScanKeyAsync(0x45, hold); // 'E'
                     break;
                 case TriggerKeyMode.KeyF:
-                    NativeMethods.PressScanKey(0x46, hold); // 'F'
+                    NativeMethods.PressScanKeyAsync(0x46, hold); // 'F'
                     break;
             }
         }

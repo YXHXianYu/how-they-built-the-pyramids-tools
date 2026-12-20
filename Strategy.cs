@@ -5,7 +5,7 @@ using AutoWorkout;
 // 自动在内存中重新编译并热切换为新算法，无需重启程序或切换游戏窗口！
 public sealed class HotTuningStrategy : ITuningStrategy
 {
-    public string Version { get { return "v2.7 (白条33-43ms + 淘金PLL锁相100%连击 + 防丢键)"; } }
+    public string Version { get { return "v2.8 (淘金金框方向锁+换碗防按错+零黑屏异步按键)"; } }
 
     // --- Strength Bar state ---
     private const int BUF_LEN = 12;
@@ -323,7 +323,7 @@ public sealed class HotTuningStrategy : ITuningStrategy
         double waterWidthPct = (inp.WaterRight - inp.WaterLeft) * 100.0 / inp.TrackWidth;
         bool validWater = inp.WaterFound && inp.WaterPixels >= minWaterPx && waterWidthPct >= 6.0;
 
-        // 1. Auto-kickstart when idle ("按A或D开始摇动", no water yet)
+        // 1. Auto-kickstart when idle ("按A或D开始摇动", no water yet AND both target boxes dim)
         if (!validWater)
         {
             _panCount = 0;
@@ -337,10 +337,11 @@ public sealed class HotTuningStrategy : ITuningStrategy
             _panLastTurnSide = 0;
             dec.PredX = -1.0;
 
-            if (inp.CanFire)
+            bool bothBoxesDim = (inp.LeftZoneR < 118 && inp.RightZoneR < 118);
+            if (inp.CanFire && bothBoxesDim)
             {
                 if (_panIdleSince < 0.0) _panIdleSince = now;
-                if ((now - _panIdleSince) >= 0.35 && (now - _lastPanKickTime) >= 0.85 && (now - _lastPanClickTime) >= 0.55)
+                if ((now - _panIdleSince) >= 0.55 && (now - _lastPanKickTime) >= 0.90 && (now - _lastPanClickTime) >= 0.60)
                 {
                     dec.FireKey = _panKickToggle;
                     dec.DebugNote = "kick_idle";
@@ -482,6 +483,9 @@ public sealed class HotTuningStrategy : ITuningStrategy
         double velPctS = _panVel * invW;
         double lastMovedT = _panT[_panCount - 1];
 
+        bool leftBoxLit = (inp.LeftZoneR > inp.RightZoneR + 25);
+        bool rightBoxLit = (inp.RightZoneR > inp.LeftZoneR + 25);
+
         // Stationary water kickstart (if wave stalled completely)
         if (!_panHasVel || Math.Abs(velPctS) < 8.0)
         {
@@ -490,7 +494,8 @@ public sealed class HotTuningStrategy : ITuningStrategy
                 if (_panIdleSince < 0.0) _panIdleSince = now;
                 if ((now - _panIdleSince) >= 0.55 && (now - _lastPanKickTime) >= 0.90 && (now - _lastPanClickTime) >= 0.55)
                 {
-                    dec.FireKey = (waterCenterPct >= 50.0) ? 1 : -1;
+                    int kickKey = leftBoxLit ? -1 : (rightBoxLit ? 1 : (waterCenterPct >= 50.0 ? 1 : -1));
+                    dec.FireKey = kickKey;
                     dec.DebugNote = "kick_stall";
                     _lastPanKickTime = now;
                     _lastPanClickTime = now;
@@ -546,7 +551,7 @@ public sealed class HotTuningStrategy : ITuningStrategy
             double pllFireBeforeTurn = 0.072 + (cfg.PanLeadMs / 1000.0);
             bool pllValidWindow = _panPhaseLocked && pllTimeToTurn > 0.020 && pllTimeToTurn < 0.250;
 
-            if (_panSideLock != -1 && velPctS < -10.0 && wLPct <= 28.0)
+            if (_panSideLock != -1 && !rightBoxLit && velPctS < -10.0 && wLPct <= 28.0)
             {
                 bool hitByPll = pllValidWindow && (_panLastTurnSide == 1) && (pllTimeToTurn <= pllFireBeforeTurn) && (wLPct <= 24.0);
                 bool hitByLead = !pllValidWindow && (predLeft <= leftTrigX);
@@ -562,7 +567,7 @@ public sealed class HotTuningStrategy : ITuningStrategy
                     _lastPanClickTime = now;
                 }
             }
-            else if (_panSideLock != 1 && velPctS > 10.0 && wRPct >= 72.0)
+            else if (_panSideLock != 1 && !leftBoxLit && velPctS > 10.0 && wRPct >= 72.0)
             {
                 bool hitByPll = pllValidWindow && (_panLastTurnSide == -1) && (pllTimeToTurn <= pllFireBeforeTurn) && (wRPct >= 76.0);
                 bool hitByLead = !pllValidWindow && (predRight >= rightTrigX);
