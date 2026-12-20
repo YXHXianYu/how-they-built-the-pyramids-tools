@@ -42,6 +42,7 @@ namespace AutoWorkout
         public const int VK_F6 = 0x75;
         public const int VK_F7 = 0x76;
         public const int VK_F8 = 0x77;
+        public const int VK_F9 = 0x78;
         public const int VK_F10 = 0x79;
         public const int VK_OEM_4 = 0xDB; // '['
         public const int VK_OEM_6 = 0xDD; // ']'
@@ -199,6 +200,22 @@ namespace AutoWorkout
 
             if (holdMs > 0) Thread.Sleep(holdMs);
 
+            INPUT[] up = new INPUT[1];
+            up[0].type = INPUT_MOUSE;
+            up[0].U.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+            SendInput(1, up, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        public static void MouseLeftDown()
+        {
+            INPUT[] down = new INPUT[1];
+            down[0].type = INPUT_MOUSE;
+            down[0].U.mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+            SendInput(1, down, Marshal.SizeOf(typeof(INPUT)));
+        }
+
+        public static void MouseLeftUp()
+        {
             INPUT[] up = new INPUT[1];
             up[0].type = INPUT_MOUSE;
             up[0].U.mi.dwFlags = MOUSEEVENTF_LEFTUP;
@@ -387,6 +404,8 @@ namespace AutoWorkout
 
         public volatile int TapIntervalMs = 45;
         public volatile int TapHoldMs = 18;
+        public volatile int ScrubHalfMs = 45;
+        public volatile int ScrubAmpPx = 220;
 
         public bool LoadFromIni(string path)
         {
@@ -424,6 +443,8 @@ namespace AutoWorkout
                     else if (string.Equals(k, "panVelWindowFrames", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out iv)) PanVelWindowFrames = ClampInt(iv, 2, 10);
                     else if (string.Equals(k, "tapIntervalMs", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out iv)) TapIntervalMs = ClampInt(iv, 15, 5000);
                     else if (string.Equals(k, "tapHoldMs", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out iv)) TapHoldMs = ClampInt(iv, 8, 60);
+                    else if (string.Equals(k, "scrubHalfMs", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out iv)) ScrubHalfMs = ClampInt(iv, 16, 200);
+                    else if (string.Equals(k, "scrubAmpPx", StringComparison.OrdinalIgnoreCase) && int.TryParse(v, out iv)) ScrubAmpPx = ClampInt(iv, 40, 600);
                 }
                 return true;
             }
@@ -1768,7 +1789,8 @@ namespace AutoWorkout
     {
         StrengthBar = 0,
         TreadmillTap = 1,
-        GoldPanning = 2
+        MouseScrub = 2,
+        GoldPanning = 3
     }
 
     internal enum TapPatternMode
@@ -1779,8 +1801,7 @@ namespace AutoWorkout
         HoldE = 3,
         TapLeftMouse = 4,
         TapSpace = 5,
-        TapF = 6,
-        MouseScrubLR = 7
+        TapF = 6
     }
 
     internal sealed class RegionSelectorForm : Form
@@ -1911,6 +1932,11 @@ namespace AutoWorkout
         private volatile int _tapHoldMs = 18;
         private volatile bool _tapJitter = false;
 
+        // Mouse scrub (polishing) settings
+        private volatile int _scrubHalfMs = 45;
+        private volatile int _scrubAmpPx = 220;
+        private volatile bool _scrubHoldLeft = false;
+
         // Gold panning (A/D) settings
         private volatile int _panLeadMs = 35;
         private volatile int _panEdgePct = 11;
@@ -1931,8 +1957,10 @@ namespace AutoWorkout
         private double _lastFps = 0;
         private int _hitCount = 0;
         private int _tapCount = 0;
+        private int _scrubCount = 0;
         private int _panHitCount = 0;
         private double _tapRate = 0.0;
+        private double _scrubRate = 0.0;
         private string _lastTapKeyLabel = "W";
         private string _lastPanKeyLabel = "-";
         private string _statusText = "已暂停 - 按 F6 开始自动锻炼";
@@ -1948,14 +1976,16 @@ namespace AutoWorkout
         private int _bestStreak = 0;
 
         // Hotkey edge detection
-        private bool _prevF5, _prevF6, _prevF7, _prevF8, _prevF10, _prevBracketL, _prevBracketR;
+        private bool _prevF5, _prevF6, _prevF7, _prevF8, _prevF9, _prevF10, _prevBracketL, _prevBracketR;
 
         // Mode switch & shared UI controls
         private Button _btnModeBar;
         private Button _btnModeTreadmill;
+        private Button _btnModeScrub;
         private Button _btnModePanning;
         private Panel _panelBar;
         private Panel _panelTreadmill;
+        private Panel _panelScrub;
         private Panel _panelPanning;
         private Label _lblStatus;
         private CheckBox _chkTopMost;
@@ -1983,7 +2013,18 @@ namespace AutoWorkout
         private CheckBox _chkTapJitter;
         private Button _btnToggleTreadmill;
 
-        // Mode 3 (Gold Panning A/D) controls
+        // Mode 3 (Mouse Scrub / Polishing) controls
+        private Panel _pnlScrubBanner;
+        private Label _lblScrubBanner;
+        private Label _lblScrubStats;
+        private NumericUpDown _numScrubHalfMs;
+        private TrackBar _trkScrubHalfMs;
+        private NumericUpDown _numScrubAmp;
+        private TrackBar _trkScrubAmp;
+        private CheckBox _chkScrubHoldLeft;
+        private Button _btnToggleScrub;
+
+        // Mode 4 (Gold Panning A/D) controls
         private PictureBox _picPanPreview;
         private Label _lblPanTelemetry;
         private NumericUpDown _numPanLead;
@@ -2032,7 +2073,7 @@ namespace AutoWorkout
 
         private void InitializeUi()
         {
-            this.Text = "自动锻炼助手 (白条 + 连按W/E + 淘金A/D)";
+            this.Text = "自动锻炼助手 (力量 + 跑步 + 擦洗 + 淘金)";
             this.ClientSize = new Size(444, 464);
             this.FormBorderStyle = FormBorderStyle.FixedSingle;
             this.MaximizeBox = false;
@@ -2043,30 +2084,39 @@ namespace AutoWorkout
             this.Font = new Font("Microsoft YaHei UI", 9f);
             this.TopMost = true;
 
-            // Top mode tabs (3 modes)
+            // Top mode tabs (4 modes: 力量 -> 跑步 -> 擦洗 -> 淘金)
             _btnModeBar = new Button();
             _btnModeBar.Location = new Point(14, 10);
-            _btnModeBar.Size = new Size(134, 32);
-            _btnModeBar.Text = "力量 · 白条";
-            _btnModeBar.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            _btnModeBar.Size = new Size(101, 32);
+            _btnModeBar.Text = "力量·白条";
+            _btnModeBar.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
             _btnModeBar.FlatStyle = FlatStyle.Flat;
             _btnModeBar.Click += delegate { SwitchMode(AppMode.StrengthBar); };
             this.Controls.Add(_btnModeBar);
 
             _btnModeTreadmill = new Button();
-            _btnModeTreadmill.Location = new Point(154, 10);
-            _btnModeTreadmill.Size = new Size(136, 32);
-            _btnModeTreadmill.Text = "连按 · 擦洗";
-            _btnModeTreadmill.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            _btnModeTreadmill.Location = new Point(119, 10);
+            _btnModeTreadmill.Size = new Size(101, 32);
+            _btnModeTreadmill.Text = "跑步·连按";
+            _btnModeTreadmill.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
             _btnModeTreadmill.FlatStyle = FlatStyle.Flat;
             _btnModeTreadmill.Click += delegate { SwitchMode(AppMode.TreadmillTap); };
             this.Controls.Add(_btnModeTreadmill);
 
+            _btnModeScrub = new Button();
+            _btnModeScrub.Location = new Point(224, 10);
+            _btnModeScrub.Size = new Size(101, 32);
+            _btnModeScrub.Text = "擦洗·抛光";
+            _btnModeScrub.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+            _btnModeScrub.FlatStyle = FlatStyle.Flat;
+            _btnModeScrub.Click += delegate { SwitchMode(AppMode.MouseScrub); };
+            this.Controls.Add(_btnModeScrub);
+
             _btnModePanning = new Button();
-            _btnModePanning.Location = new Point(296, 10);
-            _btnModePanning.Size = new Size(134, 32);
-            _btnModePanning.Text = "淘金 · A / D";
-            _btnModePanning.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            _btnModePanning.Location = new Point(329, 10);
+            _btnModePanning.Size = new Size(101, 32);
+            _btnModePanning.Text = "淘金·A/D";
+            _btnModePanning.Font = new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
             _btnModePanning.FlatStyle = FlatStyle.Flat;
             _btnModePanning.Click += delegate { SwitchMode(AppMode.GoldPanning); };
             this.Controls.Add(_btnModePanning);
@@ -2310,14 +2360,13 @@ namespace AutoWorkout
             _cmbTapPattern.ForeColor = Color.White;
             _cmbTapPattern.Items.AddRange(new object[]
             {
-                "快速连按 W (传送带推荐)",
-                "交替连按 W / S (传送带)",
+                "快速连按 W (跑步/传送带推荐)",
+                "交替连按 W / S (跑步/传送带)",
                 "自动连按 E 键",
                 "持续长按 E 键 (按住不放)",
                 "快速连按 鼠标左键",
                 "快速连按 空格 (Space)",
-                "自动连按 F 键",
-                "左右晃动鼠标 ← → (擦洗/抛光砖)"
+                "自动连按 F 键"
             });
             _cmbTapPattern.SelectedIndex = 0;
             _cmbTapPattern.SelectedIndexChanged += delegate { _tapPatternMode = _cmbTapPattern.SelectedIndex; };
@@ -2446,7 +2495,166 @@ namespace AutoWorkout
             };
             _panelTreadmill.Controls.Add(chkTopMost2);
 
-            // ================== Mode 3 Panel: Gold Panning (A/D) ==================
+            // ================== Mode 3 Panel: Mouse Scrub (Polishing) ==================
+            _panelScrub = new Panel();
+            _panelScrub.Location = new Point(0, 76);
+            _panelScrub.Size = new Size(444, 328);
+            _panelScrub.BackColor = Color.Transparent;
+            _panelScrub.Visible = false;
+            this.Controls.Add(_panelScrub);
+
+            _pnlScrubBanner = new Panel();
+            _pnlScrubBanner.Location = new Point(14, 2);
+            _pnlScrubBanner.Size = new Size(416, 68);
+            _pnlScrubBanner.BackColor = Color.FromArgb(20, 22, 28);
+            _pnlScrubBanner.BorderStyle = BorderStyle.FixedSingle;
+            _panelScrub.Controls.Add(_pnlScrubBanner);
+
+            _lblScrubBanner = new Label();
+            _lblScrubBanner.Location = new Point(10, 8);
+            _lblScrubBanner.Size = new Size(394, 26);
+            _lblScrubBanner.Font = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold);
+            _lblScrubBanner.ForeColor = Color.FromArgb(255, 200, 90);
+            _lblScrubBanner.Text = "擦洗抛光待机中 · 切回游戏按 F6 开始左右搓动";
+            _pnlScrubBanner.Controls.Add(_lblScrubBanner);
+
+            _lblScrubStats = new Label();
+            _lblScrubStats.Location = new Point(10, 38);
+            _lblScrubStats.Size = new Size(394, 22);
+            _lblScrubStats.ForeColor = Color.FromArgb(175, 190, 215);
+            _lblScrubStats.Text = "已搓动: 0 次  |  频率: 0.0 次/秒  |  单程: 45ms  |  幅度: 220px";
+            _pnlScrubBanner.Controls.Add(_lblScrubStats);
+
+            Label lblScrubMs = new Label();
+            lblScrubMs.Location = new Point(14, 88);
+            lblScrubMs.Size = new Size(120, 22);
+            lblScrubMs.Text = "单程时间 (ms):";
+            _panelScrub.Controls.Add(lblScrubMs);
+
+            _numScrubHalfMs = new NumericUpDown();
+            _numScrubHalfMs.Location = new Point(136, 85);
+            _numScrubHalfMs.Size = new Size(72, 24);
+            _numScrubHalfMs.Minimum = 16;
+            _numScrubHalfMs.Maximum = 200;
+            _numScrubHalfMs.Increment = 5;
+            _numScrubHalfMs.Value = _scrubHalfMs;
+            _numScrubHalfMs.BackColor = Color.FromArgb(42, 46, 56);
+            _numScrubHalfMs.ForeColor = Color.White;
+            _numScrubHalfMs.ValueChanged += delegate
+            {
+                _scrubHalfMs = (int)_numScrubHalfMs.Value;
+                _hotConfig.ScrubHalfMs = _scrubHalfMs;
+                if (_trkScrubHalfMs.Value != _scrubHalfMs) _trkScrubHalfMs.Value = _scrubHalfMs;
+            };
+            _panelScrub.Controls.Add(_numScrubHalfMs);
+
+            _trkScrubHalfMs = new TrackBar();
+            _trkScrubHalfMs.Location = new Point(214, 82);
+            _trkScrubHalfMs.Size = new Size(216, 30);
+            _trkScrubHalfMs.Minimum = 16;
+            _trkScrubHalfMs.Maximum = 200;
+            _trkScrubHalfMs.TickFrequency = 20;
+            _trkScrubHalfMs.Value = _scrubHalfMs;
+            _trkScrubHalfMs.Scroll += delegate
+            {
+                _scrubHalfMs = _trkScrubHalfMs.Value;
+                _hotConfig.ScrubHalfMs = _scrubHalfMs;
+                if ((int)_numScrubHalfMs.Value != _scrubHalfMs) _numScrubHalfMs.Value = _scrubHalfMs;
+            };
+            _panelScrub.Controls.Add(_trkScrubHalfMs);
+
+            Label lblScrubAmp = new Label();
+            lblScrubAmp.Location = new Point(14, 128);
+            lblScrubAmp.Size = new Size(120, 22);
+            lblScrubAmp.Text = "左右幅度 (px):";
+            _panelScrub.Controls.Add(lblScrubAmp);
+
+            _numScrubAmp = new NumericUpDown();
+            _numScrubAmp.Location = new Point(136, 125);
+            _numScrubAmp.Size = new Size(72, 24);
+            _numScrubAmp.Minimum = 40;
+            _numScrubAmp.Maximum = 600;
+            _numScrubAmp.Increment = 20;
+            _numScrubAmp.Value = _scrubAmpPx;
+            _numScrubAmp.BackColor = Color.FromArgb(42, 46, 56);
+            _numScrubAmp.ForeColor = Color.White;
+            _numScrubAmp.ValueChanged += delegate
+            {
+                _scrubAmpPx = (int)_numScrubAmp.Value;
+                _hotConfig.ScrubAmpPx = _scrubAmpPx;
+                if (_trkScrubAmp.Value != _scrubAmpPx) _trkScrubAmp.Value = _scrubAmpPx;
+            };
+            _panelScrub.Controls.Add(_numScrubAmp);
+
+            _trkScrubAmp = new TrackBar();
+            _trkScrubAmp.Location = new Point(214, 122);
+            _trkScrubAmp.Size = new Size(216, 30);
+            _trkScrubAmp.Minimum = 40;
+            _trkScrubAmp.Maximum = 600;
+            _trkScrubAmp.TickFrequency = 80;
+            _trkScrubAmp.Value = _scrubAmpPx;
+            _trkScrubAmp.Scroll += delegate
+            {
+                _scrubAmpPx = _trkScrubAmp.Value;
+                _hotConfig.ScrubAmpPx = _scrubAmpPx;
+                if ((int)_numScrubAmp.Value != _scrubAmpPx) _numScrubAmp.Value = _scrubAmpPx;
+            };
+            _panelScrub.Controls.Add(_trkScrubAmp);
+
+            _chkScrubHoldLeft = new CheckBox();
+            _chkScrubHoldLeft.Location = new Point(14, 167);
+            _chkScrubHoldLeft.Size = new Size(230, 24);
+            _chkScrubHoldLeft.Text = "擦洗时同时按住鼠标左键（默认不用）";
+            _chkScrubHoldLeft.Checked = false;
+            _chkScrubHoldLeft.CheckedChanged += delegate { _scrubHoldLeft = _chkScrubHoldLeft.Checked; };
+            _panelScrub.Controls.Add(_chkScrubHoldLeft);
+
+            CheckBox chkTopMostScrub = new CheckBox();
+            chkTopMostScrub.Location = new Point(352, 167);
+            chkTopMostScrub.Size = new Size(80, 24);
+            chkTopMostScrub.Text = "置顶";
+            chkTopMostScrub.Checked = true;
+            chkTopMostScrub.CheckedChanged += delegate
+            {
+                this.TopMost = chkTopMostScrub.Checked;
+                if (_chkTopMost.Checked != chkTopMostScrub.Checked) _chkTopMost.Checked = chkTopMostScrub.Checked;
+            };
+            _chkTopMost.CheckedChanged += delegate
+            {
+                if (chkTopMostScrub.Checked != _chkTopMost.Checked) chkTopMostScrub.Checked = _chkTopMost.Checked;
+            };
+            _panelScrub.Controls.Add(chkTopMostScrub);
+
+            Label lblScrubTip = new Label();
+            lblScrubTip.Location = new Point(14, 204);
+            lblScrubTip.Size = new Size(416, 42);
+            lblScrubTip.ForeColor = Color.FromArgb(150, 165, 190);
+            lblScrubTip.Text = "说明: 针对抛光砖「左右移动鼠标 ← → 来擦」，采用硬件相对位移对称往复。\n" +
+                               "游戏内按 [ 加快搓动 / ] 减慢搓动；按 F6 暂停或切回本窗口立即停手不抢鼠标。";
+            _panelScrub.Controls.Add(lblScrubTip);
+
+            _btnToggleScrub = new Button();
+            _btnToggleScrub.Location = new Point(14, 260);
+            _btnToggleScrub.Size = new Size(204, 34);
+            _btnToggleScrub.Text = "开始擦洗 (F6)";
+            _btnToggleScrub.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
+            _btnToggleScrub.FlatStyle = FlatStyle.Flat;
+            _btnToggleScrub.BackColor = Color.FromArgb(46, 145, 86);
+            _btnToggleScrub.ForeColor = Color.White;
+            _btnToggleScrub.Click += delegate { ToggleRunning(); };
+            _panelScrub.Controls.Add(_btnToggleScrub);
+
+            Button btnResetScrub = new Button();
+            btnResetScrub.Location = new Point(226, 260);
+            btnResetScrub.Size = new Size(204, 34);
+            btnResetScrub.Text = "清零擦洗计数";
+            btnResetScrub.FlatStyle = FlatStyle.Flat;
+            btnResetScrub.BackColor = Color.FromArgb(52, 56, 68);
+            btnResetScrub.ForeColor = Color.White;
+            btnResetScrub.Click += delegate { Interlocked.Exchange(ref _scrubCount, 0); };
+            _panelScrub.Controls.Add(btnResetScrub);
+
+            // ================== Mode 4 Panel: Gold Panning (A/D) ==================
             _panelPanning = new Panel();
             _panelPanning.Location = new Point(0, 76);
             _panelPanning.Size = new Size(444, 306);
@@ -2655,34 +2863,44 @@ namespace AutoWorkout
             _appMode = (int)mode;
             bool isBar = (mode == AppMode.StrengthBar);
             bool isTap = (mode == AppMode.TreadmillTap);
+            bool isScrub = (mode == AppMode.MouseScrub);
             bool isPan = (mode == AppMode.GoldPanning);
 
             _panelBar.Visible = isBar;
             _panelTreadmill.Visible = isTap;
+            _panelScrub.Visible = isScrub;
             _panelPanning.Visible = isPan;
 
             _btnModeBar.BackColor = isBar ? Color.FromArgb(52, 118, 196) : Color.FromArgb(44, 48, 58);
             _btnModeBar.ForeColor = isBar ? Color.White : Color.FromArgb(165, 175, 190);
             _btnModeTreadmill.BackColor = isTap ? Color.FromArgb(196, 116, 42) : Color.FromArgb(44, 48, 58);
             _btnModeTreadmill.ForeColor = isTap ? Color.White : Color.FromArgb(165, 175, 190);
+            _btnModeScrub.BackColor = isScrub ? Color.FromArgb(138, 86, 196) : Color.FromArgb(44, 48, 58);
+            _btnModeScrub.ForeColor = isScrub ? Color.White : Color.FromArgb(165, 175, 190);
             _btnModePanning.BackColor = isPan ? Color.FromArgb(42, 148, 178) : Color.FromArgb(44, 48, 58);
             _btnModePanning.ForeColor = isPan ? Color.White : Color.FromArgb(165, 175, 190);
 
             if (isBar)
             {
-                _lblHotkeys.Text = "全局快捷键: F5 切主模式 | F6 开始/暂停 | F7 重找条 | F8 切目标 | F10 退出\n" +
-                                   "热键微调提前量:  [ 减5ms   ] 加5ms   (若游戏无响应请右键以管理员身份运行)";
+                _lblHotkeys.Text = "全局快捷键: F8 切项目 | F6 开始/暂停 | F7 重找条 | F9 切目标 | F10 退出\n" +
+                                   "热键微调提前量:  [ 减5ms   ] 加5ms   (项目顺序: 力量→跑步→擦洗→淘金)";
                 SetStatus("力量模式 [已暂停] - 按 F6 开始白条预测触发", Color.FromArgb(255, 210, 90));
             }
             else if (isTap)
             {
-                _lblHotkeys.Text = "全局快捷键: F5 切主模式 | F6 开始/暂停 | F8 切连按按键 | F10 退出\n" +
-                                   "热键微调连按间隔:  [ 减5ms(更快)   ] 加5ms(更慢)   (支持 W / W·S / E 等)";
-                SetStatus("连按模式 [已暂停] - 按 F8 切按键，切回游戏按 F6 开始", Color.FromArgb(255, 210, 90));
+                _lblHotkeys.Text = "全局快捷键: F8 切项目 | F6 开始/暂停 | F9 切连按按键 | F10 退出\n" +
+                                   "热键微调连按间隔:  [ 减5ms(更快)   ] 加5ms(更慢)   (跑步W / W·S / E 等)";
+                SetStatus("跑步/连按 [已暂停 · " + GetTapPatternShortName() + "] - F9 切按键 / F6 开始", Color.FromArgb(255, 210, 90));
+            }
+            else if (isScrub)
+            {
+                _lblHotkeys.Text = "全局快捷键: F8 切项目 | F6 开始/暂停擦洗 | F10 退出\n" +
+                                   "热键微调搓动速度:  [ 减5ms(更快)   ] 加5ms(更慢)   (左右移动鼠标 ← →)";
+                SetStatus("擦洗模式 [已暂停] - 切回游戏按 F6 开始左右搓动鼠标", Color.FromArgb(255, 210, 90));
             }
             else
             {
-                _lblHotkeys.Text = "全局快捷键: F5 切主模式 | F6 开始/暂停 | F7 重找淘金条 | F10 退出\n" +
+                _lblHotkeys.Text = "全局快捷键: F8 切项目 | F6 开始/暂停 | F7 重找淘金条 | F10 退出\n" +
                                    "热键微调提前量:  [ 减5ms   ] 加5ms   (蓝水往左按 A，往右按 D)";
                 SetStatus("淘金盘模式 [已暂停] - 按 F6 开始自动摇盘 (A/D)", Color.FromArgb(255, 210, 90));
             }
@@ -2798,6 +3016,8 @@ namespace AutoWorkout
                 _btnToggleBar.BackColor = Color.FromArgb(195, 78, 56);
                 _btnToggleTreadmill.Text = "暂停连按 (F6)";
                 _btnToggleTreadmill.BackColor = Color.FromArgb(195, 78, 56);
+                _btnToggleScrub.Text = "暂停擦洗 (F6)";
+                _btnToggleScrub.BackColor = Color.FromArgb(195, 78, 56);
                 _btnTogglePanning.Text = "暂停摇盘 (F6)";
                 _btnTogglePanning.BackColor = Color.FromArgb(195, 78, 56);
             }
@@ -2807,6 +3027,8 @@ namespace AutoWorkout
                 _btnToggleBar.BackColor = Color.FromArgb(46, 145, 86);
                 _btnToggleTreadmill.Text = "开始连按 (F6)";
                 _btnToggleTreadmill.BackColor = Color.FromArgb(46, 145, 86);
+                _btnToggleScrub.Text = "开始擦洗 (F6)";
+                _btnToggleScrub.BackColor = Color.FromArgb(46, 145, 86);
                 _btnTogglePanning.Text = "开始摇盘 (F6)";
                 _btnTogglePanning.BackColor = Color.FromArgb(46, 145, 86);
             }
@@ -2832,6 +3054,13 @@ namespace AutoWorkout
                 _tapIntervalMs = next;
                 _numTapInterval.Value = next;
                 _trkTapInterval.Value = Math.Max(_trkTapInterval.Minimum, Math.Min(_trkTapInterval.Maximum, next));
+            }
+            else if (_appMode == (int)AppMode.MouseScrub)
+            {
+                int next = Math.Max(16, Math.Min(200, _scrubHalfMs + delta));
+                _scrubHalfMs = next;
+                _numScrubHalfMs.Value = next;
+                _trkScrubHalfMs.Value = next;
             }
             else
             {
@@ -2901,6 +3130,8 @@ namespace AutoWorkout
                 _panCooldownMs = _hotConfig.PanCooldownMs;
                 _tapIntervalMs = _hotConfig.TapIntervalMs;
                 _tapHoldMs = _hotConfig.TapHoldMs;
+                _scrubHalfMs = _hotConfig.ScrubHalfMs;
+                _scrubAmpPx = _hotConfig.ScrubAmpPx;
 
                 if (_numLead != null) { _numLead.Value = _leadTimeMs; _trkLead.Value = _leadTimeMs; }
                 if (_numCooldown != null) _numCooldown.Value = _cooldownMs;
@@ -2913,6 +3144,8 @@ namespace AutoWorkout
                     _trkTapInterval.Value = Math.Max(_trkTapInterval.Minimum, Math.Min(_trkTapInterval.Maximum, _tapIntervalMs));
                 }
                 if (_numTapHold != null) _numTapHold.Value = _tapHoldMs;
+                if (_numScrubHalfMs != null) { _numScrubHalfMs.Value = _scrubHalfMs; _trkScrubHalfMs.Value = _scrubHalfMs; }
+                if (_numScrubAmp != null) { _numScrubAmp.Value = _scrubAmpPx; _trkScrubAmp.Value = _scrubAmpPx; }
             }
             catch { }
             finally { _syncingFromConfig = false; }
@@ -2926,13 +3159,14 @@ namespace AutoWorkout
             bool f6 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F6) & 0x8000) != 0;
             bool f7 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F7) & 0x8000) != 0;
             bool f8 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F8) & 0x8000) != 0;
+            bool f9 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F9) & 0x8000) != 0;
             bool f10 = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_F10) & 0x8000) != 0;
             bool bl = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_OEM_4) & 0x8000) != 0;
             bool br = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_OEM_6) & 0x8000) != 0;
 
-            if (f5 && !_prevF5)
+            if ((f8 && !_prevF8) || (f5 && !_prevF5))
             {
-                int nextMode = (_appMode + 1) % 3;
+                int nextMode = (_appMode + 1) % 4;
                 SwitchMode((AppMode)nextMode);
             }
             if (f6 && !_prevF6) ToggleRunning();
@@ -2941,16 +3175,16 @@ namespace AutoWorkout
                 if (_appMode == (int)AppMode.StrengthBar) { _manualTrackMode = false; _requestRelocate = true; }
                 else if (_appMode == (int)AppMode.GoldPanning) { _manualPanTrackMode = false; _requestPanRelocate = true; }
             }
-            if (f8 && !_prevF8) CycleSubMode();
+            if (f9 && !_prevF9) CycleSubMode();
             if (f10 && !_prevF10) { this.Close(); return; }
             if (bl && !_prevBracketL) AdjustBracketParam(-5);
             if (br && !_prevBracketR) AdjustBracketParam(5);
 
-            _prevF5 = f5; _prevF6 = f6; _prevF7 = f7; _prevF8 = f8; _prevF10 = f10; _prevBracketL = bl; _prevBracketR = br;
+            _prevF5 = f5; _prevF6 = f6; _prevF7 = f7; _prevF8 = f8; _prevF9 = f9; _prevF10 = f10; _prevBracketL = bl; _prevBracketR = br;
 
             string status;
             Color color;
-            double fps, vel, tapRate;
+            double fps, vel, tapRate, scrubRate;
             string lastTapKey, lastPanKey;
             Rectangle rect, panRect;
             DateTime hitFlash;
@@ -2961,6 +3195,7 @@ namespace AutoWorkout
                 fps = _lastFps;
                 vel = _lastVelocity;
                 tapRate = _tapRate;
+                scrubRate = _scrubRate;
                 lastTapKey = _lastTapKeyLabel;
                 lastPanKey = _lastPanKeyLabel;
                 rect = _trackRect;
@@ -3014,10 +3249,6 @@ namespace AutoWorkout
                     {
                         _lblTapBanner.Text = "⚡ 正在持续长按 [E] 键（按 F6 松开暂停）";
                     }
-                    else if (_tapPatternMode == (int)TapPatternMode.MouseScrubLR)
-                    {
-                        _lblTapBanner.Text = string.Format("⚡ 正在左右擦洗鼠标 ← →  ({0:F1} 次/秒)", tapRate);
-                    }
                     else
                     {
                         _lblTapBanner.Text = string.Format("⚡ 正在连按 [{0}]  ({1:F1} 次/秒)", lastTapKey, tapRate);
@@ -3026,11 +3257,29 @@ namespace AutoWorkout
                 else
                 {
                     _lblTapBanner.ForeColor = Color.FromArgb(255, 200, 90);
-                    _lblTapBanner.Text = "自动按键待机中 · 切回游戏按 F6 开始";
+                    _lblTapBanner.Text = "跑步/连按待机中 [" + GetTapPatternShortName() + "] · 按 F6 开始";
                 }
                 _lblTapStats.Text = string.Format(
                     "已触发: {0} 次  |  实时频率: {1:F1} 次/秒  |  目标间隔: {2} ms",
                     _tapCount, _running ? tapRate : 0.0, _tapIntervalMs);
+            }
+            else if (_appMode == (int)AppMode.MouseScrub)
+            {
+                bool activeFlash = _running && (DateTime.UtcNow - hitFlash).TotalMilliseconds < 140;
+                _pnlScrubBanner.BackColor = activeFlash ? Color.FromArgb(52, 34, 72) : Color.FromArgb(20, 22, 28);
+                if (_running)
+                {
+                    _lblScrubBanner.ForeColor = Color.FromArgb(190, 150, 255);
+                    _lblScrubBanner.Text = string.Format("⚡ 正在自动左右擦洗 ← →  ({0:F1} 次/秒)", scrubRate);
+                }
+                else
+                {
+                    _lblScrubBanner.ForeColor = Color.FromArgb(255, 200, 90);
+                    _lblScrubBanner.Text = "擦洗抛光待机中 · 切回游戏按 F6 开始左右搓动";
+                }
+                _lblScrubStats.Text = string.Format(
+                    "已搓动: {0} 次  |  频率: {1:F1} 次/秒  |  单程: {2}ms  |  幅度: {3}px",
+                    _scrubCount, _running ? scrubRate : 0.0, _scrubHalfMs, _scrubAmpPx);
             }
             else
             {
@@ -3250,8 +3499,11 @@ namespace AutoWorkout
 
                 int tapWindowCount = 0;
                 double tapWindowStart = sw.Elapsed.TotalSeconds;
+                int scrubWindowCount = 0;
+                double scrubWindowStart = sw.Elapsed.TotalSeconds;
                 bool altToggleS = false;
                 bool isHoldingE = false;
+                bool isHoldingLeft = false;
                 int scrubDir = 1;
                 Random rng = new Random();
 
@@ -3284,6 +3536,11 @@ namespace AutoWorkout
                     // ================= Mode 2: Auto Tap / Hold (W, W/S, E, etc.) =================
                     if (_appMode == (int)AppMode.TreadmillTap)
                     {
+                        if (isHoldingLeft)
+                        {
+                            NativeMethods.MouseLeftUp();
+                            isHoldingLeft = false;
+                        }
                         if (!_running)
                         {
                             if (isHoldingE)
@@ -3294,7 +3551,7 @@ namespace AutoWorkout
                             tapWindowCount = 0;
                             tapWindowStart = now;
                             lock (_lockObj) { _tapRate = 0.0; }
-                            SetStatus("连按/擦洗 [已暂停 · " + GetTapPatternShortName() + "] - F8 切方案 / F6 开始", Color.FromArgb(255, 210, 90));
+                            SetStatus("跑步/连按 [已暂停 · " + GetTapPatternShortName() + "] - F9 切按键 / F6 开始", Color.FromArgb(255, 210, 90));
                             Thread.Sleep(25);
                             continue;
                         }
@@ -3307,7 +3564,7 @@ namespace AutoWorkout
                                 NativeMethods.KeyUpScan(NativeMethods.VK_E);
                                 isHoldingE = false;
                             }
-                            SetStatus("连按模式 [运行中] - 请点击切回游戏窗口（防误输入）", Color.FromArgb(255, 195, 70));
+                            SetStatus("跑步/连按 [运行中] - 请点击切回游戏窗口（防误输入）", Color.FromArgb(255, 195, 70));
                             Thread.Sleep(30);
                             continue;
                         }
@@ -3325,7 +3582,7 @@ namespace AutoWorkout
                                 _lastTapKeyLabel = "长按 E";
                                 _lastHitFlash = DateTime.UtcNow;
                             }
-                            SetStatus("连按模式 [运行中] - 正在持续按住 E 键 (按 F6 松开)", Color.FromArgb(90, 235, 140));
+                            SetStatus("跑步/连按 [运行中] - 正在持续按住 E 键 (按 F6 松开)", Color.FromArgb(90, 235, 140));
                             Thread.Sleep(20);
                             continue;
                         }
@@ -3335,60 +3592,7 @@ namespace AutoWorkout
                             isHoldingE = false;
                         }
 
-                        if (_tapPatternMode == (int)TapPatternMode.MouseScrubLR)
-                        {
-                            SetStatus("擦洗模式 [运行中] - 正在左右晃动鼠标 ← → (按 F6 暂停)", Color.FromArgb(90, 235, 140));
-
-                            int halfCycleMs = Math.Max(20, Math.Min(300, _tapIntervalMs));
-                            int steps = Math.Max(3, Math.Min(20, halfCycleMs / 8));
-                            int stepSleep = Math.Max(4, halfCycleMs / steps);
-                            int stepPx = 42 * scrubDir;
-
-                            for (int si = 0; si < steps; si++)
-                            {
-                                if (_exiting || !_running || _appMode != (int)AppMode.TreadmillTap ||
-                                    _tapPatternMode != (int)TapPatternMode.MouseScrubLR)
-                                {
-                                    break;
-                                }
-                                if (myHandle != IntPtr.Zero && NativeMethods.GetForegroundWindow() == myHandle)
-                                {
-                                    break;
-                                }
-                                NativeMethods.MoveMouseRelative(stepPx, 0);
-                                Thread.Sleep(stepSleep);
-                            }
-
-                            string scrubLabel = (scrubDir > 0) ? "鼠标 →" : "鼠标 ←";
-                            scrubDir = -scrubDir;
-
-                            Interlocked.Increment(ref _tapCount);
-                            tapWindowCount++;
-                            double scrubElapsed = sw.Elapsed.TotalSeconds - tapWindowStart;
-                            if (scrubElapsed >= 0.35)
-                            {
-                                double rate = tapWindowCount / scrubElapsed;
-                                lock (_lockObj)
-                                {
-                                    _tapRate = rate;
-                                    _lastTapKeyLabel = scrubLabel;
-                                    _lastHitFlash = DateTime.UtcNow;
-                                }
-                                tapWindowCount = 0;
-                                tapWindowStart = sw.Elapsed.TotalSeconds;
-                            }
-                            else
-                            {
-                                lock (_lockObj)
-                                {
-                                    _lastTapKeyLabel = scrubLabel;
-                                    _lastHitFlash = DateTime.UtcNow;
-                                }
-                            }
-                            continue;
-                        }
-
-                        SetStatus("连按模式 [运行中] - 正在自动连按 (按 F6 暂停)", Color.FromArgb(90, 235, 140));
+                        SetStatus("跑步/连按 [运行中] - 正在自动连按 (按 F6 暂停)", Color.FromArgb(90, 235, 140));
 
                         int interval = _tapIntervalMs;
                         int hold = Math.Min(_tapHoldMs, Math.Max(6, interval - 6));
@@ -3431,13 +3635,111 @@ namespace AutoWorkout
                         continue;
                     }
 
-                    // ================= Mode 3: Gold Panning (A / D) =================
+                    // ================= Mode 3: Mouse Scrub (Polishing ← →) =================
+                    if (_appMode == (int)AppMode.MouseScrub)
+                    {
+                        if (isHoldingE)
+                        {
+                            NativeMethods.KeyUpScan(NativeMethods.VK_E);
+                            isHoldingE = false;
+                        }
+                        if (!_running)
+                        {
+                            if (isHoldingLeft)
+                            {
+                                NativeMethods.MouseLeftUp();
+                                isHoldingLeft = false;
+                            }
+                            scrubWindowCount = 0;
+                            scrubWindowStart = now;
+                            lock (_lockObj) { _scrubRate = 0.0; }
+                            SetStatus("擦洗模式 [已暂停] - 切回游戏按 F6 开始左右搓动鼠标", Color.FromArgb(255, 210, 90));
+                            Thread.Sleep(25);
+                            continue;
+                        }
+
+                        bool scrubOwnActive = (myHandle != IntPtr.Zero && NativeMethods.GetForegroundWindow() == myHandle);
+                        if (scrubOwnActive)
+                        {
+                            if (isHoldingLeft)
+                            {
+                                NativeMethods.MouseLeftUp();
+                                isHoldingLeft = false;
+                            }
+                            SetStatus("擦洗模式 [运行中] - 请点击切回游戏窗口（防抢鼠标）", Color.FromArgb(255, 195, 70));
+                            Thread.Sleep(30);
+                            continue;
+                        }
+
+                        if (_scrubHoldLeft && !isHoldingLeft)
+                        {
+                            NativeMethods.MouseLeftDown();
+                            isHoldingLeft = true;
+                        }
+                        else if (!_scrubHoldLeft && isHoldingLeft)
+                        {
+                            NativeMethods.MouseLeftUp();
+                            isHoldingLeft = false;
+                        }
+
+                        SetStatus("擦洗模式 [运行中] - 正在左右晃动鼠标 ← → (按 F6 暂停)", Color.FromArgb(190, 150, 255));
+
+                        int halfMs = Math.Max(16, Math.Min(200, _scrubHalfMs));
+                        int ampPx = Math.Max(40, Math.Min(600, _scrubAmpPx));
+                        int steps = Math.Max(3, Math.Min(20, halfMs / 8));
+                        int stepSleep = Math.Max(4, halfMs / steps);
+                        int baseStep = ampPx / steps;
+                        int remPx = ampPx % steps;
+
+                        for (int si = 0; si < steps; si++)
+                        {
+                            if (_exiting || !_running || _appMode != (int)AppMode.MouseScrub)
+                            {
+                                break;
+                            }
+                            if (myHandle != IntPtr.Zero && NativeMethods.GetForegroundWindow() == myHandle)
+                            {
+                                break;
+                            }
+                            int dx = (baseStep + (si < remPx ? 1 : 0)) * scrubDir;
+                            NativeMethods.MoveMouseRelative(dx, 0);
+                            Thread.Sleep(stepSleep);
+                        }
+
+                        scrubDir = -scrubDir;
+                        Interlocked.Increment(ref _scrubCount);
+                        scrubWindowCount++;
+                        double scrubElapsed = sw.Elapsed.TotalSeconds - scrubWindowStart;
+                        if (scrubElapsed >= 0.35)
+                        {
+                            double rate = scrubWindowCount / scrubElapsed;
+                            lock (_lockObj)
+                            {
+                                _scrubRate = rate;
+                                _lastHitFlash = DateTime.UtcNow;
+                            }
+                            scrubWindowCount = 0;
+                            scrubWindowStart = sw.Elapsed.TotalSeconds;
+                        }
+                        else
+                        {
+                            lock (_lockObj) { _lastHitFlash = DateTime.UtcNow; }
+                        }
+                        continue;
+                    }
+
+                    // ================= Mode 4: Gold Panning (A / D) =================
                     if (_appMode == (int)AppMode.GoldPanning)
                     {
                         if (isHoldingE)
                         {
                             NativeMethods.KeyUpScan(NativeMethods.VK_E);
                             isHoldingE = false;
+                        }
+                        if (isHoldingLeft)
+                        {
+                            NativeMethods.MouseLeftUp();
+                            isHoldingLeft = false;
                         }
 
                         Rectangle panTrack;
@@ -3612,6 +3914,11 @@ namespace AutoWorkout
                     {
                         NativeMethods.KeyUpScan(NativeMethods.VK_E);
                         isHoldingE = false;
+                    }
+                    if (isHoldingLeft)
+                    {
+                        NativeMethods.MouseLeftUp();
+                        isHoldingLeft = false;
                     }
                     Rectangle track;
                     lock (_lockObj) { track = _trackRect; }
@@ -3863,6 +4170,10 @@ namespace AutoWorkout
                     {
                         NativeMethods.KeyUpScan(NativeMethods.VK_E);
                     }
+                    if (isHoldingLeft)
+                    {
+                        NativeMethods.MouseLeftUp();
+                    }
                 }
             }
         }
@@ -3878,7 +4189,6 @@ namespace AutoWorkout
                 case TapPatternMode.TapLeftMouse: return "连按左键";
                 case TapPatternMode.TapSpace: return "连按空格";
                 case TapPatternMode.TapF: return "连按 F";
-                case TapPatternMode.MouseScrubLR: return "鼠标左右擦洗";
                 default: return "连按 W";
             }
         }
