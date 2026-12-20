@@ -396,11 +396,11 @@ namespace AutoWorkout
         public double BarMinWhitePct = 1.9;
         public volatile int BarVelWindowFrames = 5;
 
-        public volatile int PanLeadMs = 35;
-        public volatile int PanEdgePct = 11;
+        public volatile int PanLeadMs = 30;
+        public volatile int PanEdgePct = 7;
         public volatile int PanCooldownMs = 200;
-        public volatile int PanHoldMs = 25;
-        public volatile int PanVelWindowFrames = 4;
+        public volatile int PanHoldMs = 45;
+        public volatile int PanVelWindowFrames = 5;
 
         public volatile int TapIntervalMs = 45;
         public volatile int TapHoldMs = 18;
@@ -524,7 +524,7 @@ namespace AutoWorkout
 
     internal sealed class BuiltinFallbackStrategy : ITuningStrategy
     {
-        public string Version { get { return "builtin-v2.4 (白条33-43ms甜区 + 淘金前缘节奏自启)"; } }
+        public string Version { get { return "builtin-v2.7 (白条33-43ms + 淘金PLL锁相100%连击 + 防丢键)"; } }
 
         private const int BUF_LEN = 12;
         private readonly double[] _barT = new double[BUF_LEN];
@@ -557,6 +557,12 @@ namespace AutoWorkout
         private double _panPeakNegVel = 0.0;
         private double _panPeakPosVel = 0.0;
 
+        private double _panLastTurnT = -10.0;
+        private double _panHalfPeriod = 0.400;
+        private int _panTurnCount = 0;
+        private bool _panPhaseLocked = false;
+        private int _panLastTurnSide = 0;
+
         public void Reset()
         {
             _barCount = 0;
@@ -582,6 +588,12 @@ namespace AutoWorkout
             _panKickToggle = -1;
             _panPeakNegVel = 0.0;
             _panPeakPosVel = 0.0;
+
+            _panLastTurnT = -10.0;
+            _panHalfPeriod = 0.400;
+            _panTurnCount = 0;
+            _panPhaseLocked = false;
+            _panLastTurnSide = 0;
         }
 
         public BarDecision StepBar(BarFrameInput inp, HotConfig cfg)
@@ -808,14 +820,17 @@ namespace AutoWorkout
                 _panIdleSince = -1.0;
                 _panPeakNegVel = 0.0;
                 _panPeakPosVel = 0.0;
+                _panPhaseLocked = false;
+                _panTurnCount = 0;
+                _panLastTurnSide = 0;
                 dec.PredX = -1.0;
                 return dec;
             }
 
-            int minWaterPx = Math.Max(25, (int)(inp.TrackWidth * 0.12));
-            bool validWater = inp.WaterFound && inp.WaterPixels >= minWaterPx;
+            int minWaterPx = Math.Max(40, (inp.TrackWidth * inp.TrackWidth) / 1200);
+            double waterWidthPct = (inp.WaterRight - inp.WaterLeft) * 100.0 / inp.TrackWidth;
+            bool validWater = inp.WaterFound && inp.WaterPixels >= minWaterPx && waterWidthPct >= 6.0;
 
-            // 1. Auto-kickstart when idle ("按A或D开始摇动", no water yet)
             if (!validWater)
             {
                 _panCount = 0;
@@ -824,6 +839,9 @@ namespace AutoWorkout
                 _panSideLock = 0;
                 _panPeakNegVel = 0.0;
                 _panPeakPosVel = 0.0;
+                _panPhaseLocked = false;
+                _panTurnCount = 0;
+                _panLastTurnSide = 0;
                 dec.PredX = -1.0;
 
                 if (inp.CanFire)
@@ -849,8 +867,8 @@ namespace AutoWorkout
             double wL = inp.WaterLeft;
             double wR = inp.WaterRight;
             double invW = 100.0 / inp.TrackWidth;
+            double waterCenterPct = wx * invW;
 
-            // 2. Smooth velocity tracking with stutter immunity (dt > 26ms)
             if (_panCount == 0)
             {
                 PushSample(_panT, _panX, ref _panCount, now, wx);
@@ -869,10 +887,49 @@ namespace AutoWorkout
                     if (dt >= 0.001 && dt <= 0.25)
                     {
                         double vInst = dx / dt;
-                        if (Math.Abs(vInst) <= inp.TrackWidth * 5.0)
+                        if (Math.Abs(vInst) <= inp.TrackWidth * 4.5)
                         {
                             if (_panHasVel && Math.Sign(vInst) != Math.Sign(_panVel))
                             {
+                                int turnSide = (waterCenterPct < 32.0) ? -1 : ((waterCenterPct > 68.0) ? 1 : 0);
+                                if (turnSide != 0 && turnSide != _panLastTurnSide)
+                                {
+                                    double sinceTurn = now - _panLastTurnT;
+                                    if (_panTurnCount == 0 || sinceTurn > 0.75)
+                                    {
+                                        _panLastTurnT = now;
+                                        _panTurnCount = 1;
+                                        _panPhaseLocked = false;
+                                    }
+                                    else if (sinceTurn >= 0.28 && sinceTurn <= 0.62)
+                                    {
+                                        if (!_panPhaseLocked)
+                                        {
+                                            double blended = 0.82 * _panHalfPeriod + 0.18 * sinceTurn;
+                                            _panHalfPeriod = Math.Max(0.30, Math.Min(0.58, blended));
+                                            _panLastTurnT = now;
+                                            _panTurnCount++;
+                                            if (_panTurnCount >= 2) _panPhaseLocked = true;
+                                        }
+                                        else
+                                        {
+                                            double expectedT = _panLastTurnT + _panHalfPeriod;
+                                            double err = now - expectedT;
+                                            if (Math.Abs(err) <= 0.085)
+                                            {
+                                                _panLastTurnT = expectedT + 0.35 * err;
+                                                _panHalfPeriod = Math.Max(0.30, Math.Min(0.58, _panHalfPeriod + 0.10 * err));
+                                            }
+                                            else
+                                            {
+                                                _panLastTurnT = now;
+                                            }
+                                            _panTurnCount++;
+                                        }
+                                    }
+                                    _panLastTurnSide = turnSide;
+                                }
+
                                 _panT[0] = lastT;
                                 _panX[0] = lastX;
                                 _panT[1] = now;
@@ -881,9 +938,8 @@ namespace AutoWorkout
                                 _panVel = vInst;
                                 _panHasVel = true;
                             }
-                            else if (_panHasVel && dt > 0.028)
+                            else if (_panHasVel && dt > 0.055)
                             {
-                                // Frame stutter immunity: reset window without poisoning velocity
                                 _panLastStutterTime = now;
                                 _panT[0] = now;
                                 _panX[0] = wx;
@@ -898,9 +954,13 @@ namespace AutoWorkout
                                     int oldIdx = _panCount - win;
                                     double wDt = _panT[_panCount - 1] - _panT[oldIdx];
                                     double wDx = _panX[_panCount - 1] - _panX[oldIdx];
-                                    if (wDt >= 0.012)
+                                    if (wDt >= 0.014)
                                     {
-                                        _panVel = wDx / wDt;
+                                        double maxV = inp.TrackWidth * 3.0;
+                                        double v = wDx / wDt;
+                                        if (v > maxV) v = maxV;
+                                        if (v < -maxV) v = -maxV;
+                                        _panVel = v;
                                         _panHasVel = true;
                                     }
                                 }
@@ -913,6 +973,7 @@ namespace AutoWorkout
                         PushSample(_panT, _panX, ref _panCount, now, wx);
                         _panVel = 0.0;
                         _panHasVel = false;
+                        _panPhaseLocked = false;
                     }
                 }
                 else if (dt > 0.18)
@@ -924,9 +985,7 @@ namespace AutoWorkout
 
             double velPctS = _panVel * invW;
             double lastMovedT = _panT[_panCount - 1];
-            double lastMovedX = _panX[_panCount - 1];
 
-            // Stationary water kickstart (if wave stalled completely)
             if (!_panHasVel || Math.Abs(velPctS) < 8.0)
             {
                 if (inp.CanFire)
@@ -934,10 +993,11 @@ namespace AutoWorkout
                     if (_panIdleSince < 0.0) _panIdleSince = now;
                     if ((now - _panIdleSince) >= 0.55 && (now - _lastPanKickTime) >= 0.90 && (now - _lastPanClickTime) >= 0.55)
                     {
-                        dec.FireKey = (wx * invW >= 50.0) ? 1 : -1;
+                        dec.FireKey = (waterCenterPct >= 50.0) ? 1 : -1;
                         dec.DebugNote = "kick_stall";
                         _lastPanKickTime = now;
                         _lastPanClickTime = now;
+                        _panPhaseLocked = false;
                         return dec;
                     }
                 }
@@ -947,12 +1007,9 @@ namespace AutoWorkout
                 _panIdleSince = -1.0;
             }
 
-            // Track peak swing speed per half-wave (used to catch harmonic deceleration peak near edge)
             if (velPctS < _panPeakNegVel) _panPeakNegVel = velPctS;
             if (velPctS > _panPeakPosVel) _panPeakPosVel = velPctS;
 
-            // Strict A <-> D alternation unlock after crossing center
-            double waterCenterPct = wx * invW;
             if (_panSideLock == -1 && (waterCenterPct > 46.0 || (_panHasVel && velPctS > 45.0 && waterCenterPct > 35.0)))
             {
                 _panSideLock = 0;
@@ -964,11 +1021,9 @@ namespace AutoWorkout
                 _panPeakNegVel = Math.Min(0.0, velPctS);
             }
 
-            // 3. Harmonic leading-edge prediction (water oval is ~21% wide; its LEADING edge hits the gold box!)
-            // Near the edge the wave decelerates sinusoidally, so effective average velocity over leadSec is ~0.68x
             double intraSec = Math.Min(Math.Max(0.0, now - lastMovedT), 0.0105);
             double leadSec = intraSec + (cfg.PanLeadMs / 1000.0);
-            double effDisp = _panHasVel ? (_panVel * 0.68 * leadSec) : 0.0;
+            double effDisp = _panHasVel ? (_panVel * 0.60 * leadSec) : 0.0;
 
             double predLeft = wL + effDisp;
             double predRight = wR + effDisp;
@@ -987,29 +1042,37 @@ namespace AutoWorkout
                 double wLPct = wL * invW;
                 double wRPct = wR * invW;
 
-                // Moving LEFT -> press A when leading left edge reaches left gold box (or decelerates to turnaround peak)
+                double pllTimeToTurn = _panPhaseLocked ? ((_panLastTurnT + _panHalfPeriod) - now) : 9.9;
+                double pllFireBeforeTurn = 0.072 + (cfg.PanLeadMs / 1000.0);
+                bool pllValidWindow = _panPhaseLocked && pllTimeToTurn > 0.020 && pllTimeToTurn < 0.250;
+
                 if (_panSideLock != -1 && velPctS < -10.0 && wLPct <= 28.0)
                 {
-                    bool hitByLead = (predLeft <= leftTrigX);
-                    bool hitByPeak = (_panPeakNegVel <= -75.0 && Math.Abs(velPctS) <= 85.0 && wLPct <= edgePct + 4.5);
-                    if (hitByLead || hitByPeak)
+                    bool hitByPll = pllValidWindow && (_panLastTurnSide == 1) && (pllTimeToTurn <= pllFireBeforeTurn) && (wLPct <= 24.0);
+                    bool hitByLead = !pllValidWindow && (predLeft <= leftTrigX);
+                    bool hitByPeak = (_panPeakNegVel <= -75.0 && Math.Abs(velPctS) <= 85.0 && wLPct <= edgePct + 5.0);
+                    if (hitByPll || hitByLead || hitByPeak)
                     {
-                        dec.FireKey = -1; // A
-                        dec.DebugNote = hitByLead ? "left_lead" : "left_peak";
+                        dec.FireKey = -1;
+                        dec.DebugNote = hitByPll
+                            ? string.Format("left_pll({0:F0}ms)", _panHalfPeriod * 1000.0)
+                            : (hitByLead ? "left_lead" : "left_peak");
                         _panSideLock = -1;
                         _panPeakNegVel = 0.0;
                         _lastPanClickTime = now;
                     }
                 }
-                // Moving RIGHT -> press D when leading right edge reaches right gold box (or decelerates to turnaround peak)
                 else if (_panSideLock != 1 && velPctS > 10.0 && wRPct >= 72.0)
                 {
-                    bool hitByLead = (predRight >= rightTrigX);
-                    bool hitByPeak = (_panPeakPosVel >= 75.0 && Math.Abs(velPctS) <= 85.0 && wRPct >= (100.0 - edgePct - 4.5));
-                    if (hitByLead || hitByPeak)
+                    bool hitByPll = pllValidWindow && (_panLastTurnSide == -1) && (pllTimeToTurn <= pllFireBeforeTurn) && (wRPct >= 76.0);
+                    bool hitByLead = !pllValidWindow && (predRight >= rightTrigX);
+                    bool hitByPeak = (_panPeakPosVel >= 75.0 && Math.Abs(velPctS) <= 85.0 && wRPct >= (100.0 - edgePct - 5.0));
+                    if (hitByPll || hitByLead || hitByPeak)
                     {
-                        dec.FireKey = 1; // D
-                        dec.DebugNote = hitByLead ? "right_lead" : "right_peak";
+                        dec.FireKey = 1;
+                        dec.DebugNote = hitByPll
+                            ? string.Format("right_pll({0:F0}ms)", _panHalfPeriod * 1000.0)
+                            : (hitByLead ? "right_lead" : "right_peak");
                         _panSideLock = 1;
                         _panPeakPosVel = 0.0;
                         _lastPanClickTime = now;
@@ -2063,8 +2126,8 @@ namespace AutoWorkout
         private volatile bool _scrubHoldLeft = false;
 
         // Gold panning (A/D) settings
-        private volatile int _panLeadMs = 35;
-        private volatile int _panEdgePct = 11;
+        private volatile int _panLeadMs = 30;
+        private volatile int _panEdgePct = 7;
         private volatile int _panCooldownMs = 200;
         private volatile bool _requestPanRelocate = true;
         private volatile bool _manualPanTrackMode = false;
